@@ -122,7 +122,6 @@ import {
 
 import { loadFilesFromFirebase } from "./data/firebase";
 import {
-  LibraryIndexedDBAdapter,
   LibraryLocalStorageMigrationAdapter,
   LocalData,
   localStorageQuotaExceededAtom,
@@ -150,11 +149,13 @@ import {
   SLIDES_SIDEBAR_TAB,
 } from "./components/AppSidebar";
 import {
+  currentPageAtom,
   setWorkspacePanelOpen,
   workspace,
   workspaceInfoAtom,
   workspacePanelOpenAtom,
 } from "./workspace/workspace";
+import { AppLibraryAdapter } from "./workspace/library";
 import {
   WorkspacePanel,
   WorkspaceToggleButton,
@@ -500,7 +501,8 @@ const ExcalidrawWrapper = () => {
 
   useHandleLibrary({
     excalidrawAPI,
-    adapter: LibraryIndexedDBAdapter,
+    // in the workspace folder when there is one, else in the browser
+    adapter: AppLibraryAdapter,
     // TODO maybe remove this in several months (shipped: 24-03-11)
     migrationAdapter: LibraryLocalStorageMigrationAdapter,
   });
@@ -685,13 +687,15 @@ const ExcalidrawWrapper = () => {
               captureUpdate: CaptureUpdateAction.NEVER,
             });
           }
-          LibraryIndexedDBAdapter.load().then((data) => {
-            if (data) {
-              excalidrawAPI.updateLibrary({
-                libraryItems: data.libraryItems,
-              });
-            }
-          });
+          Promise.resolve(AppLibraryAdapter.load({ source: "load" })).then(
+            (data) => {
+              if (data) {
+                excalidrawAPI.updateLibrary({
+                  libraryItems: data.libraryItems,
+                });
+              }
+            },
+          );
           collabAPI?.setUsername(username || "");
         }
 
@@ -808,8 +812,11 @@ const ExcalidrawWrapper = () => {
     workspace.onSceneChange();
 
     // this check is redundant, but since this is a hot path, it's best
-    // not to evaludate the nested expression every time
-    if (!LocalData.isSavePaused()) {
+    // not to evaludate the nested expression every time.
+    // A workspace page is saved to its file, so it gets no browser copy: that
+    // copy is for drawings that aren't a page (and localStorage, ~5MB, can't
+    // hold a big page anyway).
+    if (!LocalData.isSavePaused() && !workspace.getCurrentPath()) {
       LocalData.save(elements, appState, files, () => {
         if (excalidrawAPI) {
           let didChange = false;
@@ -918,6 +925,9 @@ const ExcalidrawWrapper = () => {
   }, [isCollabAvailable, setShareDialogState]);
 
   const localStorageQuotaExceeded = useAtomValue(localStorageQuotaExceededAtom);
+  // pages aren't copied into the browser, so the warning is only for drawings
+  // that aren't a page
+  const isPageOpen = !!useAtomValue(currentPageAtom);
 
   const onCollabDialogOpen = useCallback(
     () => setShareDialogState({ isOpen: true, type: "collaborationOnly" }),
@@ -1165,7 +1175,7 @@ const ExcalidrawWrapper = () => {
               {t("alerts.collabOfflineWarning")}
             </div>
           )}
-          {localStorageQuotaExceeded && (
+          {localStorageQuotaExceeded && !isPageOpen && (
             <div className="alert alert--danger">
               {t("alerts.localStorageQuotaExceeded")}
             </div>

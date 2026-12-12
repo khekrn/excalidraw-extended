@@ -2,9 +2,14 @@
  * Local workspace server — a Vite plugin that serves a folder of
  * `.excalidraw` files to the app (dev server and `vite preview`).
  *
- * The folder defaults to Google Drive for Desktop's "My Drive/Excalidraw"
- * (so everything is backed up by Drive), and can be changed from the app or
- * with the EXCALIDRAW_WORKSPACE_DIR env var.
+ * The folder is the app's home for everything it keeps: pages, the trash,
+ * the library (`library.excalidrawlib`) and page settings. It defaults to
+ * `~/Documents/excalidraw+`, and can be changed from the app or with the
+ * EXCALIDRAW_WORKSPACE_DIR env var.
+ *
+ * A folder inside it may be a symlink to a folder elsewhere (e.g. design docs
+ * kept in a git repo): it shows up and works like any other folder, while its
+ * files stay where they are.
  *
  * Endpoints live under `/__workspace/` and only answer loopback requests.
  */
@@ -24,6 +29,7 @@ export const WORKSPACE_API_PREFIX = "/__workspace";
 
 const FILE_EXT = ".excalidraw";
 const META_FILE = ".workspace.json";
+const LIBRARY_FILE = "library.excalidrawlib";
 const TRASH_DIR = ".trash";
 const CONFIG_FILE = path.join(os.homedir(), ".excalidraw-workspace.json");
 const MAX_BODY_BYTES = 200 * 1024 * 1024;
@@ -56,23 +62,7 @@ const EMPTY_META: WorkspaceMeta = {
 // root folder resolution
 // -----------------------------------------------------------------------------
 
-const findGoogleDriveMyDrive = (): string | null => {
-  const cloudStorage = path.join(os.homedir(), "Library", "CloudStorage");
-  try {
-    for (const entry of fs.readdirSync(cloudStorage)) {
-      if (entry.startsWith("GoogleDrive-")) {
-        const myDrive = path.join(cloudStorage, entry, "My Drive");
-        if (fs.existsSync(myDrive)) {
-          return myDrive;
-        }
-      }
-    }
-  } catch {
-    // no CloudStorage (not macOS, or Drive for Desktop not installed)
-  }
-  const legacy = path.join(os.homedir(), "Google Drive", "My Drive");
-  return fs.existsSync(legacy) ? legacy : null;
-};
+export const DEFAULT_ROOT = path.join(os.homedir(), "Documents", "excalidraw+");
 
 const readConfig = (): { root?: string } => {
   try {
@@ -86,14 +76,7 @@ const resolveInitialRoot = () => {
   if (process.env.EXCALIDRAW_WORKSPACE_DIR) {
     return path.resolve(process.env.EXCALIDRAW_WORKSPACE_DIR);
   }
-  const configured = readConfig().root;
-  if (configured) {
-    return configured;
-  }
-  const myDrive = findGoogleDriveMyDrive();
-  return myDrive
-    ? path.join(myDrive, "Excalidraw")
-    : path.join(os.homedir(), "Excalidraw Workspace");
+  return readConfig().root || DEFAULT_ROOT;
 };
 
 const describeRoot = (root: string) => {
@@ -261,7 +244,13 @@ class Workspace {
 
   // ---------------------------------------------------------------------------
 
-  async tree(dir = this.root): Promise<TreeNode[]> {
+  async tree(dir = this.root, seen = new Set<string>()): Promise<TreeNode[]> {
+    // a symlinked folder that leads back up would recurse forever
+    const real = await fsp.realpath(dir).catch(() => dir);
+    if (seen.has(real)) {
+      return [];
+    }
+    seen = new Set(seen).add(real);
     let entries: fs.Dirent[];
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -274,17 +263,17 @@ class Workspace {
         continue;
       }
       const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        const stat = await fsp.stat(abs).catch(() => null);
+      // follows symlinks: a linked folder (or page) is listed like a real one
+      const stat = await fsp.stat(abs).catch(() => null);
+      if (stat?.isDirectory()) {
         nodes.push({
           type: "folder",
           name: entry.name,
           path: this.relative(abs),
-          mtime: stat?.mtimeMs ?? 0,
-          children: await this.tree(abs),
+          mtime: stat.mtimeMs,
+          children: await this.tree(abs, seen),
         });
-      } else if (entry.isFile() && entry.name.endsWith(FILE_EXT)) {
-        const stat = await fsp.stat(abs).catch(() => null);
+      } else if (stat?.isFile() && entry.name.endsWith(FILE_EXT)) {
         nodes.push({
           type: "file",
           name: entry.name.slice(0, -FILE_EXT.length),
@@ -384,6 +373,29 @@ class Workspace {
       throw new HttpError(404, "File not found");
     });
     return { text, hash: sha1(text) };
+  }
+
+  // library -------------------------------------------------------------------
+
+  /** the library file's text, or null before the first save */
+  async readLibrary() {
+    return fsp
+      .readFile(path.join(this.root, LIBRARY_FILE), "utf8")
+      .catch(() => null);
+  }
+
+  async writeLibrary(text: string) {
+    try {
+      JSON.parse(text);
+    } catch {
+      throw new HttpError(400, "Refusing to write invalid JSON");
+    }
+    // write-then-rename, so a crash mid-write can't leave half a library
+    const abs = path.join(this.root, LIBRARY_FILE);
+    const temp = path.join(this.root, `.${LIBRARY_FILE}.${process.pid}.tmp`);
+    await fsp.writeFile(temp, text);
+    await fsp.rename(temp, abs);
+    return { ok: true as const };
   }
 
   async writeFile(relPath: string, text: string, writerId: string | null) {
@@ -548,7 +560,12 @@ class Workspace {
     if (!abs.startsWith(this.trashAbs + path.sep) || !fs.existsSync(abs)) {
       throw new HttpError(404, "Not in trash");
     }
-    await fsp.rm(abs, { recursive: true, force: true });
+    if ((await fsp.lstat(abs)).isSymbolicLink()) {
+      // a trashed linked folder: remove the link, never the folder it leads to
+      await fsp.unlink(abs);
+    } else {
+      await fsp.rm(abs, { recursive: true, force: true });
+    }
     return { ok: true };
   }
 
@@ -602,6 +619,7 @@ class Workspace {
     this.treeTimer = setTimeout(() => {
       this.treeTimer = null;
       this.broadcast({ type: "tree" });
+      this.watchLinkedFolders().catch(() => {});
     }, 150);
   }
 
@@ -632,19 +650,76 @@ class Workspace {
     );
   }
 
+  /** linked folders (symlinks to folders), as workspace paths */
+  private async findLinkedFolders(dir = this.root): Promise<string[]> {
+    const entries = await fsp
+      .readdir(dir, { withFileTypes: true })
+      .catch(() => [] as fs.Dirent[]);
+    const found: string[] = [];
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) {
+        continue;
+      }
+      const abs = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const stat = await fsp.stat(abs).catch(() => null);
+        if (stat?.isDirectory()) {
+          found.push(this.relative(abs));
+        }
+      } else if (entry.isDirectory()) {
+        found.push(...(await this.findLinkedFolders(abs)));
+      }
+    }
+    return found;
+  }
+
+  private linkWatchers = new Map<string, fs.FSWatcher>();
+
+  /** watches every linked folder too; re-run when the tree changes */
+  private async watchLinkedFolders() {
+    const linked = new Set(await this.findLinkedFolders());
+    for (const [rel, watcher] of this.linkWatchers) {
+      if (!linked.has(rel)) {
+        watcher.close();
+        this.linkWatchers.delete(rel);
+      }
+    }
+    for (const rel of linked) {
+      if (!this.linkWatchers.has(rel)) {
+        const watcher = this.watchFolder(path.join(this.root, rel), rel);
+        if (watcher) {
+          this.linkWatchers.set(rel, watcher);
+        }
+      }
+    }
+  }
+
   startWatching() {
     this.watcher?.close();
-    this.watcher = null;
+    this.watcher = this.watchFolder(this.root, "");
+    for (const watcher of this.linkWatchers.values()) {
+      watcher.close();
+    }
+    this.linkWatchers.clear();
+    this.watchLinkedFolders().catch((error) =>
+      console.warn("[workspace] couldn't watch linked folders", error),
+    );
+  }
+
+  /** `prefix`: the folder's workspace path ("" for the root) */
+  private watchFolder(abs: string, prefix: string) {
     try {
-      this.watcher = fs.watch(
-        this.root,
+      const watcher = fs.watch(
+        // a linked folder is watched where it really is
+        fs.realpathSync(abs),
         { recursive: true },
         (eventType, filename) => {
           if (!filename) {
             this.scheduleTreeBroadcast();
             return;
           }
-          const rel = toPosix(filename.toString());
+          const name = toPosix(filename.toString());
+          const rel = prefix ? `${prefix}/${name}` : name;
           if (rel === META_FILE) {
             this.broadcast({ type: "meta" });
             return;
@@ -660,11 +735,13 @@ class Workspace {
           }
         },
       );
-      this.watcher.on("error", (error) => {
+      watcher.on("error", (error) => {
         console.warn("[workspace] watcher error", error);
       });
+      return watcher;
     } catch (error) {
-      console.warn("[workspace] couldn't watch the workspace folder", error);
+      console.warn(`[workspace] couldn't watch ${abs}`, error);
+      return null;
     }
   }
 
@@ -766,6 +843,21 @@ const createHandler = (workspace: Workspace) => {
             tree: await workspace.tree(),
             meta: await workspace.readMeta(),
           });
+
+        case "GET /library": {
+          const text = await workspace.readLibrary();
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          return res.end(text ?? "null");
+        }
+
+        case "PUT /library":
+          return sendJSON(
+            res,
+            200,
+            await workspace.writeLibrary(await readBody(req)),
+          );
 
         case "GET /file": {
           const { text, hash } = await workspace.readFile(q("path"));

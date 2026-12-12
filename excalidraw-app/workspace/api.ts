@@ -151,6 +151,15 @@ export const workspaceApi = {
 
   duplicate: (path: string) => post<{ path: string }>("/duplicate", { path }),
 
+  /** the library file (`.excalidrawlib` JSON), or null before the first save */
+  readLibrary: () => request<any | null>("/library"),
+  writeLibrary: (text: string) =>
+    request<{ ok: true }>("/library", {
+      method: "PUT",
+      body: text,
+      headers: { "Content-Type": "application/json" },
+    }),
+
   trash: (path: string) => post<{ ok: true }>("/trash", { path }),
   listTrash: () => request<{ items: TrashItem[] }>("/trash"),
   restore: (id: string) => post<{ path: string }>("/restore", { id }),
