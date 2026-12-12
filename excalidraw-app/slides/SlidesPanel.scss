@@ -88,6 +88,18 @@
   &.is-drop-target {
     box-shadow: 0 -3px 0 0 var(--color-primary);
   }
+
+  &.is-focused {
+    .slides-item__number {
+      color: var(--color-primary);
+      font-weight: 700;
+    }
+
+    .slides-item__thumb {
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 2px var(--color-primary);
+    }
+  }
 }
 
 .slides-item__number {
@@ -189,5 +201,31 @@
     &.is-danger:hover {
       color: var(--color-danger, #e03131);
     }
+  }
+}
+
+// speaker notes preview, under the slide's name
+.slides-item__notes {
+  display: -webkit-box;
+  width: 100%;
+  margin-top: 2px;
+  padding: 4px 6px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  border: 0;
+  border-left: 2px solid var(--default-border-color, rgba(0, 0, 0, 0.12));
+  border-radius: 0 4px 4px 0;
+  background: transparent;
+  color: var(--color-gray-60, #666);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+
+  &:hover {
+    border-left-color: var(--color-primary);
+    background: var(--button-hover-bg, rgba(0, 0, 0, 0.04));
   }
 }

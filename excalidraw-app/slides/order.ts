@@ -39,3 +39,12 @@ export const getSlides = (elements: readonly ExcalidrawElement[]): Slide[] => {
 
 export const slideName = (slide: Slide, index: number) =>
   slide.name?.trim() || `Slide ${index + 1}`;
+
+/**
+ * A slide's speaker notes, kept in the frame's `customData.notes` so they
+ * travel with the drawing (autosave, undo, collaboration, decks).
+ */
+export const slideNotes = (frame: ExcalidrawElement) => {
+  const notes = frame.customData?.notes;
+  return typeof notes === "string" ? notes : "";
+};

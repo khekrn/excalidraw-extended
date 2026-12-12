@@ -1,0 +1,116 @@
+// lives in the editor's footer, between the zoom controls and help
+.slide-focus {
+  position: relative;
+  margin-inline: auto;
+  pointer-events: none;
+
+  & > * {
+    pointer-events: var(--ui-pointerEvents, all);
+  }
+}
+
+.slide-focus__bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 2.5rem;
+  padding: 0 4px;
+  border-radius: var(--border-radius-lg, 8px);
+  background: var(--island-bg-color);
+  box-shadow: var(--shadow-island);
+  color: var(--text-primary-color);
+  font-family: var(--ui-font);
+  font-size: 0.875rem;
+  white-space: nowrap;
+
+  button {
+    min-width: 2rem;
+    height: 2rem;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--border-radius-md, 6px);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: var(--button-hover-bg, rgba(0, 0, 0, 0.06));
+    }
+
+    &:disabled {
+      opacity: 0.3;
+      cursor: default;
+    }
+
+    &.is-active {
+      background: var(
+        --color-surface-primary-container,
+        rgba(105, 101, 219, 0.15)
+      );
+      color: var(--color-primary);
+    }
+  }
+}
+
+.slide-focus__counter {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+
+  strong {
+    font-weight: 600;
+  }
+}
+
+.slide-focus__title {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-gray-60, #666);
+}
+
+.slide-focus__divider {
+  width: 1px;
+  height: 1.25rem;
+  margin: 0 4px;
+  background: var(--default-border-color, rgba(0, 0, 0, 0.12));
+}
+
+.slide-focus .slide-focus__text {
+  position: relative;
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.slide-focus__dot {
+  position: absolute;
+  top: 5px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
+.slide-focus__notes {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  width: min(36rem, calc(100vw - 2rem));
+  transform: translateX(-50%);
+  padding: 8px;
+  border-radius: var(--border-radius-lg, 8px);
+  background: var(--island-bg-color);
+  box-shadow: var(--shadow-island);
+  font-family: var(--ui-font);
+  font-size: 0.875rem;
+
+  .slide-notes {
+    max-height: 40vh;
+  }
+}

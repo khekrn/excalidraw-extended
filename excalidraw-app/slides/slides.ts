@@ -14,11 +14,11 @@ import { newFrameElement } from "@excalidraw/element";
 import type { ExcalidrawElement } from "@excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
-import { getSlides, slideIndexOf } from "./order";
+import { getSlides, slideIndexOf, slideNotes } from "./order";
 
 import type { Slide } from "./order";
 
-export { getSlides, slideName } from "./order";
+export { getSlides, slideName, slideNotes } from "./order";
 export type { Slide } from "./order";
 
 export const SLIDE_WIDTH = 1280;
@@ -167,7 +167,7 @@ export const addSlide = (api: ExcalidrawImperativeAPI) => {
     elements: [...withSlideOrder(elements, slides), frame],
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,
   });
-  api.setViewport({ target: frame, fit: "contain", animation: true });
+  // callers bring it into view (`showSlide`), focused or not
   return frame;
 };
 
@@ -235,6 +235,35 @@ export const deleteSlide = (api: ExcalidrawImperativeAPI, slideId: string) => {
   });
 };
 
-export const goToSlide = (api: ExcalidrawImperativeAPI, slide: Slide) => {
-  api.setViewport({ target: slide, fit: "contain", animation: true });
+/**
+ * Sets a slide's speaker notes (trailing whitespace dropped; empty removes
+ * them). Undoable. Returns whether anything changed.
+ */
+export const setSlideNotes = (
+  api: ExcalidrawImperativeAPI,
+  slideId: string,
+  notes: string,
+) => {
+  const text = notes.replace(/\s+$/, "");
+  let changed = false;
+  const elements = api.getSceneElementsIncludingDeleted().map((el) => {
+    if (el.id !== slideId || el.type !== "frame" || slideNotes(el) === text) {
+      return el;
+    }
+    changed = true;
+    const customData = { ...el.customData };
+    if (text) {
+      customData.notes = text;
+    } else {
+      delete customData.notes;
+    }
+    return newElementWith(el, { customData });
+  });
+  if (changed) {
+    api.updateScene({
+      elements,
+      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+    });
+  }
+  return changed;
 };

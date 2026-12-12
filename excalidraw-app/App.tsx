@@ -169,6 +169,7 @@ import {
   isDocumentFile,
   pickFiles,
 } from "./import/importFiles";
+import { focusCurrentSlide, showSlide } from "./slides/focus";
 import { addSlide } from "./slides/slides";
 import { exportToPdf } from "./slides/pdf";
 
@@ -1427,8 +1428,22 @@ const ExcalidrawWrapper = () => {
                 keywords: ["slides", "presentation", "frame", "deck"],
                 perform: () => {
                   if (excalidrawAPI) {
-                    addSlide(excalidrawAPI);
+                    showSlide(excalidrawAPI, addSlide(excalidrawAPI));
                     openSlides();
+                  }
+                },
+              },
+              {
+                label: "Focus on slides",
+                category: DEFAULT_CATEGORIES.app,
+                predicate: true,
+                icon: presentationIcon,
+                keywords: ["slides", "zoom", "fit", "frame", "next", "focus"],
+                perform: () => {
+                  if (excalidrawAPI && !focusCurrentSlide(excalidrawAPI)) {
+                    excalidrawAPI.setToast({
+                      message: "No slides on this page yet",
+                    });
                   }
                 },
               },

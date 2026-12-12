@@ -2,20 +2,22 @@ import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
 import { useExcalidrawAPI } from "@excalidraw/excalidraw";
 
-import { useSetAtom } from "../app-jotai";
+import { useAtomValue, useSetAtom } from "../app-jotai";
 
+import { focusSlide, showSlide, slideFocusAtom } from "./focus";
 import { exportToPdf } from "./pdf";
 import { presentationAtom } from "./Presenter";
+import { SlideNotesEditor } from "./SlideNotes";
 import {
   addSlide,
   deleteSlide,
   getSlides,
-  goToSlide,
   moveSlide,
   renameSlide,
   renderSlideThumbnail,
   slideFingerprint,
   slideName,
+  slideNotes,
 } from "./slides";
 
 import "./SlidesPanel.scss";
@@ -27,14 +29,19 @@ const DRAG_TYPE = "application/x-excalidraw-slide";
 export const SlidesPanel = () => {
   const api = useExcalidrawAPI();
   const setPresentation = useSetAtom(presentationAtom);
+  const focus = useAtomValue(slideFocusAtom);
   const [slides, setSlides] = useState<Slide[]>([]);
   const [fingerprints, setFingerprints] = useState<string[]>([]);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [editingNotes, setEditingNotes] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const thumbCache = useRef(new Map<string, string>());
   const rendering = useRef(false);
+  /** re-reads the slides now, skipping the debounce */
+  const refresh = useRef<() => void>(() => {});
+  const items = useRef(new Map<string, HTMLLIElement>());
 
   // track slides (debounced — onChange fires a lot)
   useEffect(() => {
@@ -49,7 +56,7 @@ export const SlidesPanel = () => {
       const next = getSlides(elements);
       const prints = next.map((slide) => slideFingerprint(slide, elements));
       const signature = `${prints.join("|")}#${next
-        .map((s) => s.name)
+        .map((s) => `${s.name}:${slideNotes(s)}`)
         .join("|")}#${api.getAppState().exportWithDarkMode}`;
       if (signature !== lastSignature) {
         lastSignature = signature;
@@ -58,6 +65,7 @@ export const SlidesPanel = () => {
       }
     };
     update();
+    refresh.current = update;
     const unsubscribe = api.onChange(() => {
       if (!timer) {
         timer = setTimeout(update, 400);
@@ -99,9 +107,20 @@ export const SlidesPanel = () => {
     })();
   }, [api, slides, fingerprints, thumbs]);
 
+  // keep the focused slide in sight in the list
+  useEffect(() => {
+    if (focus) {
+      items.current
+        .get(focus.slideId)
+        ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [focus]);
+
   if (!api) {
     return null;
   }
+
+  const onAddSlide = () => showSlide(api, addSlide(api));
 
   const present = (startIndex = 0) => setPresentation({ startIndex });
 
@@ -133,7 +152,7 @@ export const SlidesPanel = () => {
         >
           ▶ Present
         </button>
-        <button className="slides-btn" onClick={() => addSlide(api)}>
+        <button className="slides-btn" onClick={onAddSlide}>
           + Slide
         </button>
         <button
@@ -159,7 +178,7 @@ export const SlidesPanel = () => {
           </p>
           <button
             className="slides-btn slides-btn--primary"
-            onClick={() => addSlide(api)}
+            onClick={onAddSlide}
           >
             + Add first slide
           </button>
@@ -168,13 +187,22 @@ export const SlidesPanel = () => {
         <ol className="slides-list">
           {slides.map((slide, index) => {
             const thumb = thumbs[fingerprints[index]];
+            const notes = slideNotes(slide);
             return (
               <li
                 key={slide.id}
+                ref={(node) => {
+                  if (node) {
+                    items.current.set(slide.id, node);
+                  } else {
+                    items.current.delete(slide.id);
+                  }
+                }}
                 className={clsx("slides-item", {
                   "is-drop-target": dragOver === index,
+                  "is-focused": focus?.slideId === slide.id,
                 })}
-                draggable={renaming !== slide.id}
+                draggable={renaming !== slide.id && editingNotes !== slide.id}
                 onDragStart={(e) => {
                   e.dataTransfer.setData(DRAG_TYPE, slide.id);
                   e.dataTransfer.effectAllowed = "move";
@@ -200,9 +228,9 @@ export const SlidesPanel = () => {
                   <button
                     className="slides-item__thumb"
                     style={{ aspectRatio: `${slide.width} / ${slide.height}` }}
-                    onClick={() => goToSlide(api, slide)}
+                    onClick={() => focusSlide(api, slide.id)}
                     onDoubleClick={() => present(index)}
-                    title="Click to view · double-click to present from here"
+                    title="Click to focus (zoom in, then Page Up/Down) · double-click to present from here"
                   >
                     {thumb ? (
                       <img src={thumb} alt="" draggable={false} />
@@ -239,6 +267,14 @@ export const SlidesPanel = () => {
                     )}
                     <span className="slides-item__tools">
                       <button
+                        title={
+                          notes ? "Edit speaker notes" : "Add speaker notes"
+                        }
+                        onClick={() => setEditingNotes(slide.id)}
+                      >
+                        ✎
+                      </button>
+                      <button
                         title="Present from here"
                         onClick={() => present(index)}
                       >
@@ -267,6 +303,23 @@ export const SlidesPanel = () => {
                       </button>
                     </span>
                   </div>
+                  {editingNotes === slide.id ? (
+                    <SlideNotesEditor
+                      api={api}
+                      slide={slide}
+                      autoFocus
+                      onSaved={() => refresh.current()}
+                      onDone={() => setEditingNotes(null)}
+                    />
+                  ) : notes ? (
+                    <button
+                      className="slides-item__notes"
+                      onClick={() => setEditingNotes(slide.id)}
+                      title="Speaker notes · click to edit"
+                    >
+                      {notes}
+                    </button>
+                  ) : null}
                 </div>
               </li>
             );

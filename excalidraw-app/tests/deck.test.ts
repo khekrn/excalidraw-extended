@@ -4,7 +4,7 @@ import type { ExcalidrawElement } from "@excalidraw/element/types";
 import type { BinaryFiles } from "@excalidraw/excalidraw/types";
 
 import { buildDeck, getDeckMeta } from "../slides/deck";
-import { getSlides } from "../slides/order";
+import { getSlides, slideNotes } from "../slides/order";
 
 import type { DeckSource } from "../slides/deck";
 
@@ -229,6 +229,24 @@ describe("buildDeck", () => {
     expect(deck.slideCount).toBe(3);
     // other customData survives
     expect(slides[0].customData?.note).toBe("kept");
+  });
+
+  it("carries each slide's speaker notes", () => {
+    const source = alpha();
+    source.elements = source.elements!.map((e) =>
+      e.id === "fA1"
+        ? ({
+            ...e,
+            customData: { ...e.customData, notes: "Explain the binding" },
+          } as ExcalidrawElement)
+        : e,
+    );
+    const deck = buildDeck([source], { newId: counter(), sections: true });
+    expect(getSlides(deck.elements).map(slideNotes)).toEqual([
+      "", // the section slide
+      "",
+      "Explain the binding",
+    ]);
   });
 
   it("gives every element a new, unique id", () => {

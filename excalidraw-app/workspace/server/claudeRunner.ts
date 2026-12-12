@@ -51,7 +51,7 @@ Return JSON: {"message": string, "ops": Op[]}
 
 Operations:
 1. {"op":"add","elements":[Element, ...]} — create elements.
-2. {"op":"update","updates":[{"id":"...", <changed fields>}]} — change existing elements. Fields: x, y, width, height, angle (radians), strokeColor, backgroundColor, fillStyle, strokeWidth, strokeStyle, roughness, opacity, text (a text element's text, or the label of a shape/arrow — pass the shape's id), fontSize, name (frames), link.
+2. {"op":"update","updates":[{"id":"...", <changed fields>}]} — change existing elements. Fields: x, y, width, height, angle (radians), strokeColor, backgroundColor, fillStyle, strokeWidth, strokeStyle, roughness, opacity, text (a text element's text, or the label of a shape/arrow — pass the shape's id), fontSize, name (frames), notes (a frame's speaker notes; "" removes them), link.
 3. {"op":"delete","ids":["..."]} — delete elements. A shape's label and a frame's contents go with it.
 
 Element fields (for "add"):
@@ -61,7 +61,7 @@ Element fields (for "add"):
 - "text": "text" (use \\n for new lines), "fontSize" (16 small, 20 body, 28 heading, 48 slide title), "textAlign" ("left" | "center" | "right"). Width/height are measured automatically.
 - "arrow" | "line": "x","y" = start point, "points": [[0,0],[dx,dy], ...] relative to x,y. Connect an arrow to shapes with "start": {"id": "<id>"} and "end": {"id": "<id>"} (existing ids, or ids added in the same op) — its ends then snap to the shapes, so x/y/points only need to be roughly right. Optional "label": {"text": "..."}, "startArrowhead"/"endArrowhead" ("arrow" | "triangle" | "dot" | "bar" | null).
 - "stickynote": a filled note — "label": {"text": "..."}, "backgroundColor", "width", "height".
-- "frame": a slide or section — "name", "x", "y", "width", "height", "children": [ids of elements added in the same op that belong inside it].
+- "frame": a slide or section — "name", "x", "y", "width", "height", "children": [ids of elements added in the same op that belong inside it], optional "notes" (speaker notes: plain text, what the presenter says; \\n between paragraphs).
 
 Slides: the presentation is the list of frames, in the order given in the scene context. A new slide is a 1280x720 frame placed to the right of the last slide with a 160px gap (same y), or in the viewport if there are none. Inside a slide put a title text (fontSize 48) 80px from the frame's top-left corner, the content below it, everything within the frame bounds, and list every element of the slide in the frame's "children". For a multi-slide deck, add each slide in its own "add" op.
 
@@ -72,7 +72,7 @@ Layout:
 - "this"/"these"/"selected" means the selected elements (selectedIds in the scene context).
 - To change existing elements use "update" rather than delete + add, so ids, arrows and history are kept.
 
-The scene context is JSON: "viewport" (visible area in scene coords), "selectedIds", "elements" (id, type, x, y, w, h, text or label, colors, frameId, start/end for arrows; may be truncated — see "omitted"), "slides" (frames in presentation order).`;
+The scene context is JSON: "viewport" (visible area in scene coords), "selectedIds", "elements" (id, type, x, y, w, h, text or label, colors, frameId, start/end for arrows; may be truncated — see "omitted"), "slides" (frames in presentation order, with their speaker "notes" when they have any). Write speaker notes only when asked: on the slide's frame, never as text on the canvas.`;
 
 export type ClaudePromptResult = {
   message: string;

@@ -6,7 +6,8 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 import { atom, useAtom } from "../app-jotai";
 
-import { getSlides, renderSlideSvg, slideName } from "./slides";
+import { showSlide } from "./focus";
+import { getSlides, renderSlideSvg, slideName, slideNotes } from "./slides";
 
 import "./Presenter.scss";
 
@@ -20,9 +21,18 @@ const NEXT_KEYS = new Set([
   "PageDown",
   " ",
   "Enter",
-  "n",
 ]);
-const PREV_KEYS = new Set(["ArrowLeft", "ArrowUp", "PageUp", "Backspace", "p"]);
+const PREV_KEYS = new Set(["ArrowLeft", "ArrowUp", "PageUp", "Backspace"]);
+
+const NOTES_KEY = "excalidraw-presenter-notes";
+
+const readShowNotes = () => {
+  try {
+    return localStorage.getItem(NOTES_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
 
 export const Presenter = ({ api }: { api: ExcalidrawImperativeAPI }) => {
   const [presentation, setPresentation] = useAtom(presentationAtom);
@@ -55,6 +65,16 @@ const PresenterView = ({
   );
   const [rendered, setRendered] = useState<(SVGSVGElement | null)[]>([]);
   const [showChrome, setShowChrome] = useState(true);
+  const [showNotes, setShowNotes] = useState(readShowNotes);
+
+  // remembered for the next presentation
+  useEffect(() => {
+    try {
+      localStorage.setItem(NOTES_KEY, showNotes ? "1" : "0");
+    } catch {
+      // storage unavailable: just not remembered
+    }
+  }, [showNotes]);
   const dark = api.getAppState().theme === THEME.DARK;
 
   // pre-render every slide (current one first)
@@ -118,10 +138,10 @@ const PresenterView = ({
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
-    // leave the canvas on the slide we ended on
+    // leave the canvas on the slide we ended on (still focused, if it was)
     const slide = slides[index];
-    if (slide) {
-      api.setViewport({ target: slide, fit: "contain" });
+    if (slide && !slide.isDeleted) {
+      showSlide(api, slide, { animation: false });
     }
     onClose();
   }, [api, index, onClose, slides]);
@@ -165,6 +185,8 @@ const PresenterView = ({
         setIndex(slides.length - 1);
       } else if (event.key === "Escape") {
         close();
+      } else if (event.key === "n") {
+        setShowNotes((show) => !show);
       } else if (event.key === "f") {
         if (document.fullscreenElement) {
           document.exitFullscreen().catch(() => {});
@@ -199,13 +221,14 @@ const PresenterView = ({
   }, []);
 
   const background = api.getAppState().viewBackgroundColor;
+  const notes = slides[index] ? slideNotes(slides[index]).trim() : "";
 
   return createPortal(
     <div
       ref={rootRef}
       className={`presenter ${dark ? "presenter--dark" : ""} ${
         showChrome ? "" : "presenter--idle"
-      }`}
+      } ${showNotes ? "presenter--notes" : ""}`}
       onClick={(event) => {
         const x = event.clientX / window.innerWidth;
         go(x < 0.3 ? -1 : 1);
@@ -221,7 +244,8 @@ const PresenterView = ({
           className="presenter__slide"
           style={{
             aspectRatio: `${slides[index].width} / ${slides[index].height}`,
-            width: `min(100vw, calc(100vh * ${
+            // the notes, when shown, take the bottom of the screen
+            width: `min(100vw, calc((100vh - var(--presenter-notes-height, 0px)) * ${
               slides[index].width / slides[index].height
             }))`,
             background: dark ? undefined : background,
@@ -229,6 +253,14 @@ const PresenterView = ({
         >
           <div ref={stageRef} className="presenter__stage" />
           {!rendered[index] && <div className="presenter__loading" />}
+        </div>
+      )}
+      {showNotes && slides.length > 0 && (
+        <div
+          className="presenter__notes"
+          onClick={(event) => event.stopPropagation()}
+        >
+          {notes || <span className="presenter__no-notes">No notes</span>}
         </div>
       )}
 
@@ -254,6 +286,13 @@ const PresenterView = ({
           title="Next (→ or Space)"
         >
           ›
+        </button>
+        <button
+          className={`presenter__toggle ${showNotes ? "is-active" : ""}`}
+          onClick={() => setShowNotes((show) => !show)}
+          title="Speaker notes (N)"
+        >
+          Notes
         </button>
         <button className="presenter__exit" onClick={close} title="Exit (Esc)">
           Exit

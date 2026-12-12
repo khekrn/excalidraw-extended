@@ -17,7 +17,7 @@ import type {
 } from "@excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
-import { getSlides, slideName } from "../slides/slides";
+import { getSlides, slideName, slideNotes } from "../slides/slides";
 
 import type { AIOp } from "../workspace/api";
 
@@ -68,6 +68,7 @@ const SKELETON_KEYS = new Set([
   "endArrowhead",
   "name",
   "children",
+  "notes",
   "link",
 ]);
 
@@ -181,6 +182,7 @@ export const describeScene = (api: ExcalidrawImperativeAPI) => {
     y: round(slide.y),
     w: round(slide.width),
     h: round(slide.height),
+    ...(slideNotes(slide) ? { notes: slideNotes(slide) } : {}),
   }));
 
   return JSON.stringify({
@@ -470,6 +472,10 @@ const addElements = (
       skeleton.text = String(skeleton.text ?? skeleton.label?.text ?? "");
       delete skeleton.label;
     }
+    // speaker notes belong to slides only
+    if (skeleton.type !== "frame") {
+      delete skeleton.notes;
+    }
     if (Array.isArray(skeleton.points)) {
       skeleton.points = skeleton.points
         .filter((p: unknown) => Array.isArray(p) && p.length >= 2)
@@ -641,6 +647,9 @@ const addElements = (
         width: isNum(width) && width > 0 ? width : 1280,
         height: isNum(height) && height > 0 ? height : 720,
         name: typeof skeleton.name === "string" ? skeleton.name : undefined,
+        ...(typeof skeleton.notes === "string" && skeleton.notes.trim()
+          ? { customData: { notes: skeleton.notes.trim() } }
+          : {}),
       }),
       id: skeleton.id,
     } as AnyElement;
@@ -684,6 +693,16 @@ const updateElement = (
   const patch: Record<string, any> = pickStyle(update);
   if (el.type === "frame" && typeof update.name === "string") {
     patch.name = update.name;
+  }
+  if (el.type === "frame" && typeof update.notes === "string") {
+    // speaker notes; "" removes them
+    const customData = { ...el.customData };
+    if (update.notes.trim()) {
+      customData.notes = update.notes.trim();
+    } else {
+      delete customData.notes;
+    }
+    patch.customData = customData;
   }
   if (isNum(update.width) && update.width > 0) {
     patch.width = update.width;
