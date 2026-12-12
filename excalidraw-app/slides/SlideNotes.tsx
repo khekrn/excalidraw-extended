@@ -18,6 +18,8 @@ export const SlideNotesEditor = ({
   api,
   slide,
   autoFocus = false,
+  minRows = 3,
+  maxRows = 12,
   className,
   onDone,
   onSaved,
@@ -25,6 +27,9 @@ export const SlideNotesEditor = ({
   api: ExcalidrawImperativeAPI;
   slide: Slide;
   autoFocus?: boolean;
+  /** the box grows with the text between these */
+  minRows?: number;
+  maxRows?: number;
   className?: string;
   /** after saving or cancelling */
   onDone?: () => void;
@@ -52,7 +57,7 @@ export const SlideNotesEditor = ({
       autoFocus={autoFocus}
       placeholder="Speaker notes…"
       spellCheck
-      rows={Math.min(12, Math.max(3, draft.split("\n").length + 1))}
+      rows={Math.min(maxRows, Math.max(minRows, draft.split("\n").length))}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => {
         if (cancelled.current) {

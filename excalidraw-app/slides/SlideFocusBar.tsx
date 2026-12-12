@@ -210,7 +210,13 @@ export const SlideFocusBar = () => {
     <div className="slide-focus">
       {showNotes && (
         <div className="slide-focus__notes" data-viewport-ui="bottom">
-          <SlideNotesEditor key={slide.id} api={api} slide={slide} />
+          <SlideNotesEditor
+            key={slide.id}
+            api={api}
+            slide={slide}
+            minRows={2}
+            maxRows={5}
+          />
         </div>
       )}
       <div className="slide-focus__bar" data-viewport-ui="bottom">

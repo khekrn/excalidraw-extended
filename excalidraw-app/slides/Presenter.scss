@@ -11,9 +11,15 @@
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
     Helvetica, Arial, sans-serif;
 
+  // a compact strip of notes under the slide; a fixed height, so the slide
+  // keeps its size from slide to slide
   &--notes {
-    --presenter-notes-height: 28vh;
+    --presenter-notes-height: clamp(56px, 12vh, 132px);
     flex-direction: column;
+
+    .presenter__bar {
+      bottom: calc(var(--presenter-notes-height) + 12px);
+    }
   }
 
   &--idle {
@@ -153,14 +159,13 @@
   flex: 0 0 var(--presenter-notes-height);
   width: 100%;
   height: var(--presenter-notes-height);
-  // clear of the control bar
-  padding: 18px max(32px, 10vw) 72px;
+  padding: 10px max(24px, 6vw);
   overflow-y: auto;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   background: #141417;
   color: #e6e6e6;
-  font-size: clamp(16px, 1.6vw, 22px);
-  line-height: 1.5;
+  font-size: clamp(14px, 1.1vw, 17px);
+  line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   cursor: auto;
