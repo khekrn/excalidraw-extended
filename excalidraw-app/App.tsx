@@ -34,7 +34,15 @@ import {
   DEFAULT_SIDEBAR,
 } from "@excalidraw/common";
 import polyfill from "@excalidraw/excalidraw/polyfill";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
 import { t } from "@excalidraw/excalidraw/i18n";
 
@@ -77,6 +85,7 @@ import type {
   ExcalidrawInitialDataState,
   UIAppState,
   ExcalidrawProps,
+  InteractionConfig,
 } from "@excalidraw/excalidraw/types";
 import type { ResolutionType } from "@excalidraw/common/utility-types";
 import type { ResolvablePromise } from "@excalidraw/common/utils";
@@ -150,6 +159,7 @@ import {
 } from "./components/AppSidebar";
 import {
   currentPageAtom,
+  openNoteAtom,
   setWorkspacePanelOpen,
   workspace,
   workspaceInfoAtom,
@@ -177,6 +187,18 @@ import { exportToPdf } from "./slides/pdf";
 import type { CollabAPI } from "./collab/Collab";
 
 polyfill();
+
+// the note editor (BlockNote) is only loaded once a note is opened
+const NoteView = lazy(() => import("./notes/NoteView"));
+
+/**
+ * While a note is open the canvas under it ignores keyboard, clipboard and
+ * drops (typing in the note would otherwise drive canvas shortcuts); browser
+ * zoom keeps working.
+ */
+const NOTE_OPEN_INTERACTION: InteractionConfig = {
+  enabled: { browserZoom: true },
+};
 
 window.EXCALIDRAW_THROTTLE_RENDER = true;
 
@@ -426,6 +448,7 @@ const ExcalidrawWrapper = () => {
   const workspaceInfo = useAtomValue(workspaceInfoAtom);
   const isWorkspaceEnabled = !!workspaceInfo;
   const isWorkspacePanelOpen = useAtomValue(workspacePanelOpenAtom);
+  const openNote = useAtomValue(openNoteAtom);
   const setPresentation = useSetAtom(presentationAtom);
 
   useEffect(() => {
@@ -997,7 +1020,11 @@ const ExcalidrawWrapper = () => {
     }
     const onDrop = (event: DragEvent) => {
       const files = Array.from(event.dataTransfer?.files || []);
-      if (!files.some(isDocumentFile)) {
+      if (
+        !files.some(isDocumentFile) ||
+        // a note handles its own drops
+        (event.target as Element | null)?.closest?.(".note-view")
+      ) {
         return;
       }
       event.preventDefault();
@@ -1088,6 +1115,7 @@ const ExcalidrawWrapper = () => {
       {isWorkspaceEnabled && <WorkspacePanel theme={editorTheme} />}
       <div className="excalidraw-app__editor" ref={editorRef}>
         <Excalidraw
+          interaction={openNote ? NOTE_OPEN_INTERACTION : undefined}
           viewportStatusFrame={viewportStatusFrame}
           userToFollow={userToFollow}
           onChange={onChange}
@@ -1376,13 +1404,31 @@ const ExcalidrawWrapper = () => {
                 perform: openClaude,
               },
               {
-                label: "New page",
+                label: "New canvas",
                 category: DEFAULT_CATEGORIES.app,
                 predicate: () => workspace.enabled,
-                keywords: ["workspace", "create", "file", "notion", "document"],
+                keywords: ["workspace", "create", "file", "page", "drawing"],
                 perform: () => {
                   setWorkspacePanelOpen(true);
                   workspace.createPage("", "Untitled");
+                },
+              },
+              {
+                label: "New note",
+                category: DEFAULT_CATEGORIES.app,
+                predicate: () => workspace.enabled,
+                keywords: [
+                  "workspace",
+                  "create",
+                  "page",
+                  "notion",
+                  "document",
+                  "markdown",
+                  "text",
+                ],
+                perform: () => {
+                  setWorkspacePanelOpen(true);
+                  workspace.createNote("", "Untitled");
                 },
               },
               {
@@ -1498,6 +1544,11 @@ const ExcalidrawWrapper = () => {
             />
           )}
         </Excalidraw>
+        {openNote && (
+          <Suspense fallback={null}>
+            <NoteView note={openNote} theme={editorTheme} />
+          </Suspense>
+        )}
       </div>
       {excalidrawAPI && <Presenter api={excalidrawAPI} />}
     </div>

@@ -1,6 +1,7 @@
 /**
- * Local workspace server — a Vite plugin that serves a folder of
- * `.excalidraw` files to the app (dev server and `vite preview`).
+ * Local workspace server — a Vite plugin that serves a folder of pages to
+ * the app (dev server and `vite preview`): canvases (`.excalidraw` files) and
+ * notes (`.md` files).
  *
  * The folder is the app's home for everything it keeps: pages, the trash,
  * the library (`library.excalidrawlib`) and page settings. It defaults to
@@ -28,6 +29,8 @@ import type { Plugin, ViteDevServer, PreviewServer } from "vite";
 export const WORKSPACE_API_PREFIX = "/__workspace";
 
 const FILE_EXT = ".excalidraw";
+const NOTE_EXT = ".md";
+const PAGE_EXTS = [FILE_EXT, NOTE_EXT];
 const META_FILE = ".workspace.json";
 const LIBRARY_FILE = "library.excalidrawlib";
 const TRASH_DIR = ".trash";
@@ -105,6 +108,17 @@ class HttpError extends Error {
     super(message);
   }
 }
+
+/**
+ * The page extension of a file name/path as written (`.md`, `.MD`, …), or
+ * null if the file isn't a page.
+ */
+const pageExt = (name: string) => {
+  const ext = PAGE_EXTS.find((ext) => name.toLowerCase().endsWith(ext));
+  return ext ? name.slice(-ext.length) : null;
+};
+
+const isNote = (name: string) => pageExt(name)?.toLowerCase() === NOTE_EXT;
 
 const naturalCompare = (a: string, b: string) =>
   a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
@@ -273,10 +287,10 @@ class Workspace {
           mtime: stat.mtimeMs,
           children: await this.tree(abs, seen),
         });
-      } else if (stat?.isFile() && entry.name.endsWith(FILE_EXT)) {
+      } else if (stat?.isFile() && pageExt(entry.name)) {
         nodes.push({
           type: "file",
-          name: entry.name.slice(0, -FILE_EXT.length),
+          name: entry.name.slice(0, -pageExt(entry.name)!.length),
           path: this.relative(abs),
           mtime: stat?.mtimeMs ?? 0,
         });
@@ -366,8 +380,8 @@ class Workspace {
 
   async readFile(relPath: string) {
     const abs = this.resolve(relPath);
-    if (!abs.endsWith(FILE_EXT)) {
-      throw new HttpError(400, "Not an .excalidraw file");
+    if (!pageExt(abs)) {
+      throw new HttpError(400, "Not a page (.excalidraw or .md file)");
     }
     const text = await fsp.readFile(abs, "utf8").catch(() => {
       throw new HttpError(404, "File not found");
@@ -400,13 +414,15 @@ class Workspace {
 
   async writeFile(relPath: string, text: string, writerId: string | null) {
     const abs = this.resolve(relPath);
-    if (!abs.endsWith(FILE_EXT)) {
-      throw new HttpError(400, "Not an .excalidraw file");
+    if (!pageExt(abs)) {
+      throw new HttpError(400, "Not a page (.excalidraw or .md file)");
     }
-    try {
-      JSON.parse(text);
-    } catch {
-      throw new HttpError(400, "Refusing to write invalid JSON");
+    if (!isNote(abs)) {
+      try {
+        JSON.parse(text);
+      } catch {
+        throw new HttpError(400, "Refusing to write invalid JSON");
+      }
     }
     await fsp.mkdir(path.dirname(abs), { recursive: true });
     const hash = sha1(text);
@@ -424,6 +440,7 @@ class Workspace {
     name: string,
     kind: "file" | "folder",
     content?: string,
+    pageType: "canvas" | "note" = "canvas",
   ) {
     if (!isValidName(name)) {
       throw new HttpError(400, `Invalid name: ${name}`);
@@ -435,8 +452,9 @@ class Workspace {
       await fsp.mkdir(abs);
       return { path: this.relative(abs) };
     }
-    const abs = await this.uniquePath(dirAbs, name, FILE_EXT);
-    await fsp.writeFile(abs, content ?? emptyScene());
+    const note = pageType === "note";
+    const abs = await this.uniquePath(dirAbs, name, note ? NOTE_EXT : FILE_EXT);
+    await fsp.writeFile(abs, content ?? (note ? "" : emptyScene()));
     return { path: this.relative(abs) };
   }
 
@@ -449,7 +467,7 @@ class Workspace {
       throw new HttpError(404, "Not found");
     });
     const isDir = stat.isDirectory();
-    const ext = isDir ? "" : FILE_EXT;
+    const ext = isDir ? "" : pageExt(fromAbs) ?? path.extname(fromAbs);
     const currentName = path.basename(fromAbs, ext);
     const name = newName ?? currentName;
     if (!isValidName(name)) {
@@ -479,13 +497,14 @@ class Workspace {
 
   async duplicate(relPath: string) {
     const abs = this.resolve(relPath);
-    if (!abs.endsWith(FILE_EXT)) {
+    const ext = pageExt(abs);
+    if (!ext) {
       throw new HttpError(400, "Only pages can be duplicated");
     }
     const target = await this.uniquePath(
       path.dirname(abs),
-      `${path.basename(abs, FILE_EXT)} copy`,
-      FILE_EXT,
+      `${path.basename(abs, ext)} copy`,
+      ext,
     );
     await fsp.copyFile(abs, target);
     return { path: this.relative(target) };
@@ -523,7 +542,7 @@ class Workspace {
         return {
           id: e.name,
           originalPath,
-          name: path.basename(originalPath, FILE_EXT),
+          name: path.basename(originalPath, pageExt(originalPath) ?? ""),
           type: e.isDirectory() ? ("folder" as const) : ("file" as const),
           trashedAt: stamp,
         };
@@ -542,7 +561,7 @@ class Workspace {
     }
     const target = this.resolve(original);
     const isDir = (await fsp.stat(abs)).isDirectory();
-    const ext = isDir ? "" : FILE_EXT;
+    const ext = isDir ? "" : pageExt(target) ?? path.extname(target);
     await fsp.mkdir(path.dirname(target), { recursive: true });
     const finalAbs = fs.existsSync(target)
       ? await this.uniquePath(
@@ -727,10 +746,11 @@ class Workspace {
           if (rel.split("/").some((s) => s.startsWith("."))) {
             return; // trash, temp & hidden files
           }
-          if (eventType === "rename" || !rel.endsWith(FILE_EXT)) {
+          const isPage = !!pageExt(rel);
+          if (eventType === "rename" || !isPage) {
             this.scheduleTreeBroadcast();
           }
-          if (rel.endsWith(FILE_EXT)) {
+          if (isPage) {
             this.scheduleFileCheck(rel);
           }
         },
@@ -862,7 +882,12 @@ const createHandler = (workspace: Workspace) => {
         case "GET /file": {
           const { text, hash } = await workspace.readFile(q("path"));
           res.statusCode = 200;
-          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.setHeader(
+            "Content-Type",
+            isNote(q("path"))
+              ? "text/markdown; charset=utf-8"
+              : "application/json; charset=utf-8",
+          );
           res.setHeader("Cache-Control", "no-store");
           res.setHeader("X-Content-Hash", hash);
           return res.end(text);
@@ -885,6 +910,7 @@ const createHandler = (workspace: Workspace) => {
             name: string;
             kind: "file" | "folder";
             content?: string;
+            pageType?: "canvas" | "note";
           }>(req);
           return sendJSON(
             res,
@@ -894,6 +920,7 @@ const createHandler = (workspace: Workspace) => {
               body.name,
               body.kind,
               body.content,
+              body.pageType,
             ),
           );
         }

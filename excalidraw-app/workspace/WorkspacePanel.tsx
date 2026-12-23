@@ -20,7 +20,7 @@ import {
 
 import { getDeckMeta, pageCount } from "../slides/deck";
 
-import { basename, dirname, isInside, workspaceApi } from "./api";
+import { basename, dirname, isInside, isNotePath, workspaceApi } from "./api";
 import { DeckPicker } from "./DeckPicker";
 import { createDeckPage, refreshDeck } from "./decks";
 import {
@@ -68,10 +68,16 @@ export const sidebarToggleIcon = svg(
     <path d="M9 4v16" />
   </>,
 );
-const pageIcon = svg(
+const noteIcon = svg(
   <>
     <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-    <path d="M14 3v5h5" />
+    <path d="M14 3v5h5M9 13h6M9 17h4" />
+  </>,
+);
+const canvasIcon = svg(
+  <>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <path d="m7 15 3-3 2 2 5-5" />
   </>,
 );
 const folderIcon = svg(
@@ -471,7 +477,9 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
       y,
       content: (
         <DeckPicker
-          pages={allNodes.filter((node) => node.type === "file")}
+          pages={allNodes.filter(
+            (node) => node.type === "file" && !isNotePath(node.path),
+          )}
           initial={initial}
           onCreate={create}
           onClose={closeMenu}
@@ -511,6 +519,31 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
       if (path) {
         setRenaming(path);
       }
+    });
+
+  const newNote = (parent = "") =>
+    run(async () => {
+      if (parent) {
+        toggleExpanded(parent, true);
+      }
+      // the note opens with its title selected, ready to type over
+      await workspace.createNote(parent, "Untitled");
+    });
+
+  /** "+" on a folder or the Pages section: a note or a canvas inside */
+  const openNewMenu = (parent: string, x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      content: (
+        <MenuList
+          items={[
+            { label: "New note", onSelect: () => newNote(parent) },
+            { label: "New canvas", onSelect: () => newPage(parent) },
+          ]}
+          onClose={closeMenu}
+        />
+      ),
     });
 
   /** Word, Markdown, text or Excalidraw files → pages in `parent` */
@@ -587,11 +620,16 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
 
   const openNodeMenu = (node: TreeNode, x: number, y: number) => {
     const isFolder = node.type === "folder";
+    const isNote = !isFolder && isNotePath(node.path);
     const isFavorite = meta.favorites.includes(node.path);
     const items: MenuItem[] = [
       ...(isFolder
         ? ([
-            { label: "New page inside", onSelect: () => newPage(node.path) },
+            { label: "New note inside", onSelect: () => newNote(node.path) },
+            {
+              label: "New canvas inside",
+              onSelect: () => newPage(node.path),
+            },
             {
               label: "New folder inside",
               onSelect: () => newFolder(node.path),
@@ -620,11 +658,15 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
               label: "Duplicate",
               onSelect: () => run(() => workspace.duplicate(node.path)),
             },
-            {
-              label: "New deck from pages…",
-              onSelect: () => openDeckPicker(x, y, [node.path]),
-            },
-            ...(node.path === current && deck
+            ...(isNote
+              ? []
+              : [
+                  {
+                    label: "New deck from pages…",
+                    onSelect: () => openDeckPicker(x, y, [node.path]),
+                  },
+                ]),
+            ...(node.path === current && deck && !isNote
               ? [
                   {
                     label: "Refresh deck from sources",
@@ -664,7 +706,8 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
 
   const openWorkspaceMenu = (x: number, y: number) => {
     const items: MenuItem[] = [
-      { label: "New page", onSelect: () => newPage("") },
+      { label: "New note", onSelect: () => newNote("") },
+      { label: "New canvas", onSelect: () => newPage("") },
       { label: "New folder", onSelect: () => newFolder("") },
       {
         label: "New deck from pages…",
@@ -803,8 +846,10 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
           <span className="ws-row__emoji">{emoji}</span>
         ) : node.type === "folder" ? (
           folderIcon
+        ) : isNotePath(node.path) ? (
+          noteIcon
         ) : (
-          pageIcon
+          canvasIcon
         )}
       </span>
     );
@@ -901,10 +946,11 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
             {isFolder && (
               <button
                 className="ws-icon-btn"
-                title="New page inside"
+                title="New note or canvas inside"
                 onClick={(event) => {
                   event.stopPropagation();
-                  newPage(node.path);
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  openNewMenu(node.path, rect.left, rect.bottom + 4);
                 }}
               >
                 {plusIcon}
@@ -1015,10 +1061,16 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
           />
         </div>
 
-        <button className="ws-new-page" onClick={() => newPage("")}>
-          {plusIcon}
-          <span>New page</span>
-        </button>
+        <div className="ws-new-row">
+          <button className="ws-new-page" onClick={() => newNote("")}>
+            {noteIcon}
+            <span>New note</span>
+          </button>
+          <button className="ws-new-page" onClick={() => newPage("")}>
+            {canvasIcon}
+            <span>New canvas</span>
+          </button>
+        </div>
 
         <div className="ws-scroll">
           {detached && (
@@ -1042,7 +1094,7 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
             </div>
           )}
 
-          {deck && current && !detached && (
+          {deck && current && !detached && !isNotePath(current) && (
             <div className="ws-callout">
               <p>
                 This page is a deck of {pageCount(deck.sources.length)}:{" "}
@@ -1109,8 +1161,12 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
                     </button>
                     <button
                       className="ws-icon-btn"
-                      title="New page"
-                      onClick={() => newPage("")}
+                      title="New note or canvas"
+                      onClick={(event) => {
+                        const rect =
+                          event.currentTarget.getBoundingClientRect();
+                        openNewMenu("", rect.left, rect.bottom + 4);
+                      }}
                     >
                       {plusIcon}
                     </button>
@@ -1149,7 +1205,11 @@ export const WorkspacePanel = ({ theme }: { theme: "light" | "dark" }) => {
                     title={item.originalPath}
                   >
                     <span className="ws-row__icon">
-                      {item.type === "folder" ? folderIcon : pageIcon}
+                      {item.type === "folder"
+                        ? folderIcon
+                        : isNotePath(item.originalPath)
+                        ? noteIcon
+                        : canvasIcon}
                     </span>
                     <span className="ws-row__name">
                       {item.name}

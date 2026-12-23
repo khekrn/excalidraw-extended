@@ -134,7 +134,11 @@ export const workspaceApi = {
       {
         method: "PUT",
         body: text,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": isNotePath(path)
+            ? "text/markdown; charset=utf-8"
+            : "application/json",
+        },
         keepalive: opts?.keepalive,
       },
     ),
@@ -144,6 +148,8 @@ export const workspaceApi = {
     name: string;
     kind: "file" | "folder";
     content?: string;
+    /** what a new file is: a canvas (`.excalidraw`, the default) or a note */
+    pageType?: PageType;
   }) => post<{ path: string }>("/create", opts),
 
   move: (from: string, toParent: string, name?: string) =>
@@ -198,13 +204,26 @@ export const workspaceApi = {
 // path helpers ----------------------------------------------------------------
 
 export const FILE_EXT = ".excalidraw";
+export const NOTE_EXT = ".md";
+
+/** a canvas is an `.excalidraw` file, a note a Markdown (`.md`) file */
+export type PageType = "canvas" | "note";
+
+export const isNotePath = (path: string) =>
+  path.toLowerCase().endsWith(NOTE_EXT);
+
+export const pageTypeOf = (path: string): PageType =>
+  isNotePath(path) ? "note" : "canvas";
 
 export const dirname = (path: string) =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 
 export const basename = (path: string) => {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  return name.endsWith(FILE_EXT) ? name.slice(0, -FILE_EXT.length) : name;
+  const ext = [FILE_EXT, NOTE_EXT].find((ext) =>
+    name.toLowerCase().endsWith(ext),
+  );
+  return ext ? name.slice(0, -ext.length) : name;
 };
 
 export const isInside = (path: string, folder: string) =>

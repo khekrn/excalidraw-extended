@@ -1,8 +1,12 @@
 /**
- * Workspace controller: keeps the open page (a `.excalidraw` file in the
- * workspace folder) in sync with the editor — loads pages, autosaves edits,
- * and live-reloads changes made on disk (Claude Code, other tabs, Google
- * Drive syncing from another device).
+ * Workspace controller: keeps the open page in sync with its editor — loads
+ * pages, autosaves edits, and live-reloads changes made on disk (Claude Code,
+ * other tabs, Google Drive syncing from another device).
+ *
+ * A page is a canvas (an `.excalidraw` file, edited in Excalidraw) or a note
+ * (a Markdown file, edited in the note editor shown over the canvas). The
+ * canvas stays mounted while a note is open; it's only synced to a page while
+ * a canvas page is the open one.
  */
 import {
   CaptureUpdateAction,
@@ -28,9 +32,17 @@ import type { ExcalidrawElement } from "@excalidraw/element/types";
 
 import { appJotaiStore, atom } from "../app-jotai";
 
-import { basename, CLIENT_ID, dirname, isInside, workspaceApi } from "./api";
+import {
+  basename,
+  CLIENT_ID,
+  dirname,
+  isInside,
+  isNotePath,
+  workspaceApi,
+} from "./api";
 
 import type {
+  PageType,
   TreeNode,
   WorkspaceEvent,
   WorkspaceInfo,
@@ -56,6 +68,22 @@ export const saveStatusAtom = atom<SaveStatus>("idle");
 export const saveErrorAtom = atom<string | null>(null);
 /** the canvas holds a drawing that isn't saved to any page */
 export const detachedAtom = atom<boolean>(false);
+
+/**
+ * The open note, when the open page is a note. `session` changes each time a
+ * note is opened (a fresh editor, with its own undo history); `revision`
+ * changes when the file changed on disk and the editor should reload `text`.
+ */
+export type OpenNote = {
+  path: string;
+  text: string;
+  session: number;
+  revision: number;
+};
+export const openNoteAtom = atom<OpenNote | null>(null);
+
+/** messages for the note view (Excalidraw's own toasts sit under it) */
+export const noteToastAtom = atom<{ message: string; id: number } | null>(null);
 
 const PANEL_OPEN_KEY = "excalidraw-workspace-panel-open";
 const ADOPTED_KEY = "excalidraw-workspace-adopted";
@@ -186,6 +214,13 @@ class WorkspaceController {
   private isCollaborating: () => boolean = () => false;
   /** file operations started from the app (their tree events are expected) */
   private opsInFlight = 0;
+  /**
+   * the open note's file text, from its editor; null while it's unedited
+   * (the file is left as it is)
+   */
+  private noteSerializer: (() => string | null) | null = null;
+  private lastSavedNoteText: string | null = null;
+  private noteSession = 0;
   enabled = false;
 
   private async track<T>(fn: () => Promise<T>): Promise<T> {
@@ -254,7 +289,35 @@ class WorkspaceController {
   }
 
   private toast(message: string) {
-    this.api?.setToast({ message, closable: true, duration: 4000 });
+    if (appJotaiStore.get(openNoteAtom)) {
+      appJotaiStore.set(noteToastAtom, { message, id: Date.now() });
+    } else {
+      this.api?.setToast({ message, closable: true, duration: 4000 });
+    }
+  }
+
+  private isNoteOpen() {
+    return !!this.currentPath && isNotePath(this.currentPath);
+  }
+
+  /** shows `text` in a fresh note editor (the open page becomes `path`) */
+  private showNote(path: string, text: string) {
+    this.noteSerializer = null;
+    this.lastSavedNoteText = text;
+    appJotaiStore.set(noteToastAtom, null);
+    appJotaiStore.set(openNoteAtom, {
+      path,
+      text,
+      session: ++this.noteSession,
+      revision: 0,
+    });
+  }
+
+  private closeNote() {
+    this.noteSerializer = null;
+    this.lastSavedNoteText = null;
+    appJotaiStore.set(openNoteAtom, null);
+    appJotaiStore.set(noteToastAtom, null);
   }
 
   // initial load ----------------------------------------------------------------
@@ -301,6 +364,16 @@ class WorkspaceController {
 
     try {
       const { text, hash } = await workspaceApi.readFile(path);
+      if (isNotePath(path)) {
+        // the canvas under the note starts empty
+        this.showNote(path, text);
+        this.setCurrent(path, hash);
+        return {
+          elements: [],
+          appState: { ...localScene?.appState, name: basename(path) },
+          files: {},
+        };
+      }
       const scene = parseScene(text);
       this.setCurrent(path, hash);
       this.lastSavedKey = sceneKey(
@@ -334,9 +407,26 @@ class WorkspaceController {
 
   /** called from the editor's onChange (hot path — keep it cheap) */
   onSceneChange() {
-    if (!this.currentPath) {
+    // while a note is open, the canvas under it isn't any page
+    if (!this.currentPath || this.isNoteOpen()) {
       return;
     }
+    this.scheduleSave();
+  }
+
+  /**
+   * called by the note editor on each edit; `serialize` gives the file text
+   * when it's time to save (null: nothing to save)
+   */
+  onNoteChange(path: string, serialize: () => string | null) {
+    if (path !== this.currentPath || !this.isNoteOpen()) {
+      return;
+    }
+    this.noteSerializer = serialize;
+    this.scheduleSave();
+  }
+
+  private scheduleSave() {
     const now = Date.now();
     if (!this.saveTimer) {
       this.firstPendingChangeAt = now;
@@ -357,6 +447,9 @@ class WorkspaceController {
   }
 
   private async save(opts?: { keepalive?: boolean }) {
+    if (this.isNoteOpen()) {
+      return this.saveNote(opts);
+    }
     const path = this.currentPath;
     const api = this.api;
     if (!path || !api) {
@@ -383,6 +476,41 @@ class WorkspaceController {
       this.rememberHash(hash);
       if (this.currentPath === path) {
         this.lastSavedKey = key;
+        appJotaiStore.set(saveStatusAtom, "saved");
+        appJotaiStore.set(saveErrorAtom, null);
+      }
+    } catch (error: any) {
+      appJotaiStore.set(saveStatusAtom, "error");
+      appJotaiStore.set(saveErrorAtom, error.message);
+    }
+  }
+
+  private async saveNote(opts?: { keepalive?: boolean }) {
+    const path = this.currentPath;
+    const serialize = this.noteSerializer;
+    if (!path || !serialize) {
+      return;
+    }
+    let text: string | null;
+    try {
+      text = serialize();
+    } catch (error: any) {
+      appJotaiStore.set(saveStatusAtom, "error");
+      appJotaiStore.set(saveErrorAtom, error?.message || "Couldn't save note");
+      return;
+    }
+    if (text === null || text === this.lastSavedNoteText) {
+      appJotaiStore.set(saveStatusAtom, "saved");
+      return;
+    }
+    appJotaiStore.set(saveStatusAtom, "saving");
+    try {
+      const { hash } = await workspaceApi.writeFile(path, text, {
+        keepalive: !!opts?.keepalive && text.length < 60_000,
+      });
+      this.rememberHash(hash);
+      if (this.currentPath === path) {
+        this.lastSavedNoteText = text;
         appJotaiStore.set(saveStatusAtom, "saved");
         appJotaiStore.set(saveErrorAtom, null);
       }
@@ -485,8 +613,13 @@ class WorkspaceController {
     this.currentPath = null;
     try {
       const { text, hash } = await workspaceApi.readFile(path);
-      const scene = parseScene(text);
-      this.applyScene(scene, path, { reload: false });
+      if (isNotePath(path)) {
+        this.showNote(path, text);
+      } else {
+        const scene = parseScene(text);
+        this.applyScene(scene, path, { reload: false });
+        this.closeNote();
+      }
       this.setCurrent(path, hash);
       this.markAdopted();
       workspaceApi.setMeta({ lastOpened: path }).catch(() => {});
@@ -500,7 +633,7 @@ class WorkspaceController {
     parent = "",
     name = "Untitled",
     content?: string,
-    opts: { open?: boolean } = {},
+    opts: { open?: boolean; type?: PageType } = {},
   ) {
     if (this.isCollaborating()) {
       this.toast("Stop the live collaboration session to create pages.");
@@ -511,6 +644,7 @@ class WorkspaceController {
       name,
       kind: "file",
       content,
+      pageType: opts.type,
     });
     await this.refreshTree();
     if (opts.open !== false) {
@@ -529,12 +663,17 @@ class WorkspaceController {
     return path;
   }
 
+  createNote(parent = "", name = "Untitled", content?: string) {
+    return this.createPage(parent, name, content, { type: "note" });
+  }
+
   /** saves whatever is on the canvas as a new page and switches to it */
   async saveCanvasAsPage(name = "Untitled", parent = "") {
     const api = this.api;
     if (!api) {
       return null;
     }
+    this.closeNote();
     const text = serializeAsJSON(
       api.getSceneElements(),
       api.getAppState(),
@@ -568,6 +707,11 @@ class WorkspaceController {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
+    if (appJotaiStore.get(openNoteAtom)) {
+      // what's under a note is the last canvas page: not a drawing to keep
+      this.closeNote();
+      this.api?.resetScene();
+    }
     if (this.enabled) {
       this.setCurrent(null);
     }
@@ -575,6 +719,10 @@ class WorkspaceController {
 
   rename(path: string, name: string) {
     return this.track(async () => {
+      // a save landing after the move would bring the old file back
+      if (this.currentPath && isInside(this.currentPath, path)) {
+        await this.flush();
+      }
       const { path: next } = await workspaceApi.move(path, dirname(path), name);
       this.onMoved(path, next);
       return next;
@@ -583,6 +731,9 @@ class WorkspaceController {
 
   move(path: string, toFolder: string) {
     return this.track(async () => {
+      if (this.currentPath && isInside(this.currentPath, path)) {
+        await this.flush();
+      }
       const { path: next } = await workspaceApi.move(path, toFolder);
       this.onMoved(path, next);
       return next;
@@ -595,10 +746,15 @@ class WorkspaceController {
       this.currentPath = nextCurrent;
       appJotaiStore.set(currentPageAtom, nextCurrent);
       document.title = `${basename(nextCurrent)} · Excalidraw`;
-      this.api?.updateScene({
-        appState: { name: basename(nextCurrent) },
-        captureUpdate: CaptureUpdateAction.NEVER,
-      });
+      const note = appJotaiStore.get(openNoteAtom);
+      if (note) {
+        appJotaiStore.set(openNoteAtom, { ...note, path: nextCurrent });
+      } else {
+        this.api?.updateScene({
+          appState: { name: basename(nextCurrent) },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }
     }
     this.refreshTree();
   }
@@ -667,12 +823,14 @@ class WorkspaceController {
           !this.opsInFlight
         ) {
           if (!findNode(result.tree, this.currentPath)) {
-            this.toast(
-              `"${basename(
-                this.currentPath,
-              )}" was moved or deleted outside the app — it's now unsaved.`,
-            );
+            const name = basename(this.currentPath);
+            const wasNote = this.isNoteOpen();
             this.detach();
+            this.toast(
+              wasNote
+                ? `"${name}" was moved or deleted outside the app.`
+                : `"${name}" was moved or deleted outside the app — it's now unsaved.`,
+            );
           }
         }
         break;
@@ -703,6 +861,10 @@ class WorkspaceController {
       if (this.currentPath !== path || this.knownHashes.includes(hash)) {
         return;
       }
+      if (isNotePath(path)) {
+        this.reloadNote(path, text, hash);
+        return;
+      }
       const scene = parseScene(text);
       // the disk version wins over unsaved local edits
       if (this.saveTimer) {
@@ -717,6 +879,26 @@ class WorkspaceController {
       // event will bring the complete version
       console.warn("[workspace] couldn't reload page", error);
     }
+  }
+
+  private reloadNote(path: string, text: string, hash: string) {
+    const note = appJotaiStore.get(openNoteAtom);
+    this.rememberHash(hash);
+    if (!note || note.path !== path || text === this.lastSavedNoteText) {
+      return;
+    }
+    // the disk version wins over unsaved local edits
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.lastSavedNoteText = text;
+    appJotaiStore.set(openNoteAtom, {
+      ...note,
+      text,
+      revision: note.revision + 1,
+    });
+    this.toast("Note updated from disk (⌘Z to undo)");
   }
 }
 
