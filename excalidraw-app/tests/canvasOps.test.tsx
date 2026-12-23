@@ -4,13 +4,15 @@ import { resolvablePromise } from "@excalidraw/common";
 import {
   Excalidraw,
   convertToExcalidrawElements,
+  newElementWith,
 } from "@excalidraw/excalidraw";
+import { newElement } from "@excalidraw/element";
 import { act, render } from "@excalidraw/excalidraw/tests/test-utils";
 
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 import { applyOps, describeScene } from "../ai/canvasOps";
-import { buildPdf } from "../slides/pdf";
+import { buildPdf, pageLinks } from "../slides/pdf";
 import { addSlide, deleteSlide, getSlides, moveSlide } from "../slides/slides";
 
 import type { AIOp } from "../workspace/api";
@@ -315,35 +317,122 @@ describe("slides", () => {
 });
 
 describe("pdf", () => {
-  it("writes a structurally valid PDF", async () => {
-    // smallest valid-looking JPEG payload; the writer doesn't decode it
-    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
-    const blob = buildPdf([
-      { jpeg, width: 1600, height: 900 },
-      { jpeg, width: 800, height: 800 },
-    ]);
+  // smallest valid-looking JPEG payload; the writer doesn't decode it
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+
+  const pdfText = async (blob: Blob) => {
     const buffer = await new Promise<ArrayBuffer>((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result as ArrayBuffer);
       reader.readAsArrayBuffer(blob);
     });
-    const bytes = new Uint8Array(buffer);
-    const text = new TextDecoder("latin1").decode(bytes);
-    expect(text.startsWith("%PDF-1.4")).toBe(true);
-    expect(text).toContain("/Count 2");
-    expect(text).toContain("/MediaBox [0 0 960 540]");
-    expect(text).toContain("/MediaBox [0 0 960 960]");
+    return new TextDecoder("latin1").decode(new Uint8Array(buffer));
+  };
 
-    // startxref must point at the xref table, and each xref entry at its object
+  // startxref must point at the xref table, and each xref entry at its object
+  const expectValidXref = (text: string) => {
     const startxref = Number(text.match(/startxref\n(\d+)/)![1]);
     expect(text.slice(startxref, startxref + 4)).toBe("xref");
     const entries = text
       .slice(startxref)
       .split("\n")
       .filter((line) => / 00000 n $/.test(line));
+    const size = Number(text.match(/\/Size (\d+)/)![1]);
+    expect(entries).toHaveLength(size - 1);
     entries.forEach((line, i) => {
       const offset = Number(line.slice(0, 10));
       expect(text.slice(offset).startsWith(`${i + 1} 0 obj\n`)).toBe(true);
     });
+  };
+
+  it("writes a structurally valid PDF", async () => {
+    const text = await pdfText(
+      buildPdf([
+        { jpeg, width: 1600, height: 900 },
+        { jpeg, width: 800, height: 800 },
+      ]),
+    );
+    expect(text.startsWith("%PDF-1.4")).toBe(true);
+    expect(text).toContain("/Count 2");
+    expect(text).toContain("/MediaBox [0 0 960 540]");
+    expect(text).toContain("/MediaBox [0 0 960 960]");
+    expect(text).not.toContain("/Annots");
+    expectValidXref(text);
+  });
+
+  it("puts a clickable link area over each link", async () => {
+    const text = await pdfText(
+      buildPdf([
+        {
+          jpeg,
+          width: 1280,
+          height: 720,
+          links: [
+            {
+              x: 0.5,
+              y: 0.25,
+              width: 0.25,
+              height: 0.1,
+              url: "https://example.com/logs?q=(a b)",
+            },
+          ],
+        },
+        { jpeg, width: 1280, height: 720 },
+      ]),
+    );
+    // page 1 = objects 3-5 plus its link (6), page 2 = objects 7-9
+    expect(text).toContain("/Kids [3 0 R 7 0 R]");
+    expect(text.match(/\/Annots \[[^\]]*\]/g)).toEqual(["/Annots [6 0 R]"]);
+    // y is flipped: PDF user space has its origin bottom-left
+    expect(text).toContain("/Subtype /Link /Rect [480 351 720 405]");
+    expect(text).toContain("/URI (https://example.com/logs?q=\\(a%20b\\))");
+    expectValidXref(text);
+  });
+
+  it("maps linked elements on the page to link areas, clipped to it", () => {
+    const linked = (
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      link: string,
+    ) =>
+      newElementWith(newElement({ type: "rectangle", x, y, width, height }), {
+        link,
+      });
+    const region = { x: 100, y: 100, width: 1280, height: 720 };
+    const links = pageLinks(
+      [
+        linked(740, 280, 320, 72, "https://app.datadoghq.com/logs"),
+        // overhangs the bottom-right corner
+        linked(1300, 750, 200, 200, "mailto:team@example.com"),
+        // on another slide
+        linked(2000, 100, 100, 50, "https://example.com/elsewhere"),
+        // a scheme a PDF viewer won't open
+        linked(200, 200, 100, 50, "ftp://example.com/file"),
+        newElement({
+          type: "rectangle",
+          x: 200,
+          y: 300,
+          width: 100,
+          height: 50,
+        }),
+      ],
+      region,
+    );
+    expect(links.map((l) => l.url)).toEqual([
+      "https://app.datadoghq.com/logs",
+      "mailto:team@example.com",
+    ]);
+    expect(links[0]).toMatchObject({ x: 0.5, y: 0.25, width: 0.25 });
+    expect(links[0].height).toBeCloseTo(0.1);
+    expect(links[1].x).toBeCloseTo(1200 / 1280);
+    expect(links[1].y).toBeCloseTo(650 / 720);
+    expect(links[1].width).toBeCloseTo(80 / 1280);
+    expect(links[1].height).toBeCloseTo(70 / 720);
+
+    expect(pageLinks([linked(740, 280, 320, 72, "https://a.b")], null)).toEqual(
+      [],
+    );
   });
 });

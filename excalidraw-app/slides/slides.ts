@@ -23,6 +23,8 @@ export type { Slide } from "./order";
 
 export const SLIDE_WIDTH = 1280;
 export const SLIDE_HEIGHT = 720;
+/** margin around the content when the whole canvas is one page */
+export const PAGE_PADDING = 32;
 const SLIDE_GAP = 160;
 
 /** cheap fingerprint of a slide's content, for thumbnail caching */
@@ -91,7 +93,7 @@ export const renderJpeg = async (
     config: {
       exportingFrame: slide,
       theme: exportTheme(api),
-      padding: slide ? 0 : 32,
+      padding: slide ? 0 : PAGE_PADDING,
       // ~2560px wide slides, and at most ~24MP for whole-canvas exports
       scale: (width, height) =>
         Math.max(
